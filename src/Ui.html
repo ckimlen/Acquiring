@@ -1,0 +1,142 @@
+<script>
+/* Small UI toolkit. Text is always set through textContent, so stored data can never run as HTML. */
+let S = null, ACT_AS = '';
+const $ = id => document.getElementById(id);
+function h(tag, a, ...kids) {
+  const e = document.createElement(tag);
+  Object.entries(a || {}).forEach(([k, v]) => {
+    if (v === undefined || v === null || v === false) return;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (k === 'value') e.value = v;
+    else if (k === 'style') e.style.cssText = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  });
+  kids.flat(9).forEach(c => { if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : String(c)); });
+  return e;
+}
+function call(action, payload, op) {
+  return new Promise((ok, no) => google.script.run
+    .withSuccessHandler(t => { const r = JSON.parse(t); if (r.ok) ok(r.data); else { const e = new Error(r.message); e.code = r.code; no(e); } })
+    .withFailureHandler(e => no(new Error('The server could not be reached. ' + (e.message || ''))))
+    .api(action, JSON.stringify(Object.assign({}, payload, ACT_AS ? { _actAs: ACT_AS } : {})), op || null));
+}
+const can = (...p) => p.some(x => S.perms.includes(x));
+const num = n => Number(n || 0).toLocaleString('en-US');
+const when = s => s ? new Date(s).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+const newOp = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+function toast(text, bad) { const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, text); $('toasts').append(t); setTimeout(() => t.remove(), bad ? 8000 : 4000); }
+function btn(label, on, cls) {
+  const b = h('button', { type: 'button', class: 'btn ' + (cls || '') }, label);
+  b.addEventListener('click', async ev => { ev.stopPropagation(); b.disabled = true; try { await on(b); } catch (e) { toast(e.message, true); } finally { b.disabled = false; } });
+  return b;
+}
+const TONE = { g: ['ACTIVE', 'POSTED', 'COMPLETED', 'RECEIVED', 'VERIFIED', 'APPROVED', 'ISSUED', 'IN_STOCK', 'DEPLOYED', 'COMMITTED', 'SUCCESS', 'CONNECTED', 'CLOSED', 'ACTIONED', 'OK', 'VALID', 'YES', 'GOOD', 'WON', 'CURRENT', 'MATCHED', 'MERCHANT KEPT', 'WITHDRAWN', 'MANAGER-VERIFIED', 'REVIEWED'],
+  w: ['PENDING', 'SUBMITTED', 'PENDING APPROVAL', 'PARTIALLY APPROVED', 'PARTIALLY ISSUED', 'RETURNED FOR CORRECTION', 'REPLACEMENT DUE', 'QUARANTINE', 'QUEUED', 'OPEN', 'NEW', 'HIGH', 'RECEIVED WITH DIFFERENCE', 'PREVIEW', 'REPLACEMENT', 'WORKBOOK NOT SELECTED', 'NOT CONNECTED', 'OFFICER REVIEW', 'SUPERVISOR REVIEW', 'RISK REVIEW', 'APPROVAL', 'NOTIFICATION', 'TERMINATION', 'WITH RISK TEAM', 'EVIDENCE REQUESTED', 'DUE SOON', 'PARTLY WON', 'OUTDATED', 'SUSPENDED', 'UAT', 'PILOT', 'UNVERIFIED', 'MERCHANT-REPORTED', 'EVIDENCE ATTACHED', 'PENDING MERCHANT', 'PENDING IT/VENDOR', 'REOPENED', 'CANCEL REQUESTED', 'NEEDS REVIEW'],
+  b: ['REJECTED', 'CRITICAL', 'OVERDUE', 'FAILED', 'LOST', 'TERMINATED', 'DIFFERENCE', 'DENIED', 'REAUTHORISATION NEEDED', 'DAMAGED', 'FAULTY', 'ROLLED BACK', 'STOPPED', 'NOT CONFIRMED'], i: ['IN TRANSIT', 'IN_TRANSIT', 'PLANNED', 'IN PROGRESS', 'RUNNING', 'DRAFT', 'PROCESSING', 'RESPONDED'] };
+function tag(s) { if (!s) return ''; const u = String(s).toUpperCase(), k = Object.keys(TONE).find(x => TONE[x].includes(u)); const t = String(s).replace(/_/g, ' '); return h('span', { class: 'tag ' + (k || '') }, t === t.toUpperCase() ? (t[0] + t.slice(1).toLowerCase()).replace('it/vendor', 'IT/vendor') : t); }
+const itemName = c => (S.items.find(i => i.ItemCode === c) || {}).ItemName || c;
+const tracking = c => (S.items.find(i => i.ItemCode === c) || {}).TrackingType;
+const isAsset = c => ['SERIAL', 'SIM'].includes(tracking(c));
+const officerName = e => (S.officers.find(o => o.v === e) || {}).t || e;
+const opts = l => (l || []).map(x => typeof x === 'string' ? { v: x, t: x } : x);
+const locOpts = all => (all ? S.allLocations : S.locations.filter(l => l.Active)).map(l => ({ v: l.LocationCode, t: l.LocationName }));
+const itemOpts = f => S.items.filter(i => i.Active && (!f || f(i))).map(i => ({ v: i.ItemCode, t: i.ItemName + ' (' + i.ItemCode + ')' }));
+function select(list, val, blank, attrs) { const s = h('select', attrs, blank !== undefined && h('option', { value: '' }, blank), opts(list).map(o => h('option', { value: o.v }, o.t))); s.value = val === undefined || val === null ? (blank !== undefined ? '' : s.value) : val; return s; }
+
+/* cols: [label, key | fn(row), 'num'?] */
+function table(cols, rows, go, empty) {
+  if (!rows.length) return h('div', { class: 'tw' }, h('div', { class: 'empty' }, h('b', {}, (empty || [])[0] || 'Nothing here yet'), (empty || [])[1] || 'Records that match will appear here.'));
+  return h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, cols.map(c => h('th', { class: c[2] || '', scope: 'col' }, c[0])))),
+    h('tbody', {}, rows.map(r => h('tr', go ? { class: 'go', tabindex: 0, onclick: () => go(r), onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) go(r); } } : {}, cols.map(c => { const v = typeof c[1] === 'function' ? c[1](r) : r[c[1]]; return h('td', { class: c[2] || '' }, c[2] === 'num' && typeof v === 'number' ? num(v) : v); }))))));
+}
+function facts(list) { return h('dl', {}, list.filter(x => x && x[1] !== '' && x[1] !== undefined && x[1] !== null).map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))); }
+function section(title, ...kids) { return h('section', { class: 'sec' }, h('h3', { style: 'margin:0' }, title), kids); }
+function head(title, sub, ...acts) { return h('div', { class: 'head' }, h('div', {}, h('h1', {}, title), sub && h('p', {}, sub)), h('div', { class: 'row' }, acts)); }
+
+function modal(title, wide) {
+  const back = document.activeElement, body = h('div', { class: 'body' });
+  const dlg = h('div', { class: 'dlg' + (wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabindex: '-1' }, h('header', {}, h('h2', {}, title), h('button', { class: 'x', type: 'button', 'aria-label': 'Close', onclick: () => close() }, '\u00d7')), body);
+  const veil = h('div', { class: 'veil' }, dlg);
+  const key = e => {
+    if (veil !== [...document.querySelectorAll('.veil')].pop()) return;
+    if (e.key === 'Escape') close();
+    if (e.key === 'Tab') { const f = [...dlg.querySelectorAll('button,input,select,textarea,a[href],[tabindex="0"]')].filter(x => !x.disabled && x.offsetParent); if (!f.length) return; if (e.shiftKey && document.activeElement === f[0]) { f[f.length - 1].focus(); e.preventDefault(); } else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { f[0].focus(); e.preventDefault(); } }
+  };
+  function close() { document.removeEventListener('keydown', key); veil.remove(); if (back && back.isConnected) back.focus(); }
+  document.addEventListener('keydown', key);
+  document.body.append(veil); dlg.focus();
+  return { body, close, set: (...k) => { body.replaceChildren(...k.flat().filter(Boolean)); } };
+}
+
+/* Merchant type-ahead */
+function merchantPick(val, label, onPick) {
+  let id = val || '', t = 0, seq = 0;
+  const list = h('ul', { hidden: true }), inp = h('input', { type: 'search', placeholder: 'Type a merchant name or ID', autocomplete: 'off', value: label || val || '' });
+  inp.addEventListener('input', () => { id = ''; clearTimeout(t); t = setTimeout(async () => {
+    const n = ++seq; let r;
+    try { r = await call('merchant.list', { q: inp.value, size: 12 }); } catch (e) { toast(e.message, true); return; }
+    if (n !== seq) return;
+    list.replaceChildren(...(r.rows.length ? r.rows.map(m => h('li', {}, h('button', { type: 'button', onclick: () => { id = m.MerchantID; inp.value = m.DBAName + ' (' + m.MerchantID + ')'; list.hidden = true; if (onPick) onPick(m); } }, m.DBAName, ' ', h('small', {}, m.MerchantID)))) : [h('li', {}, h('small', {}, 'No matching merchants'))]));
+    list.hidden = false;
+  }, 250); });
+  const el = h('div', { class: 'pick' }, inp, list);
+  el.addEventListener('focusout', e => { if (!el.contains(e.relatedTarget)) setTimeout(() => { list.hidden = true; }, 150); });
+  return { el, input: inp, get: () => { if (inp.value && !id) throw new Error('Choose a merchant from the list.'); return id; } };
+}
+
+/* Item lines. mode: { ids: ask for identifiers, count: physical count, condition: true, extra: receipt details } */
+function lineEditor(mode, init) {
+  const rows = [], box = h('div');
+  const add = v => {
+    v = v || {};
+    const item = select(itemOpts(mode.filter), v.ItemCode, 'Choose an item', { 'aria-label': 'Item' }), qty = h('input', { type: 'number', min: mode.count ? 0 : 1, step: 1, placeholder: mode.count ? 'Count' : 'Qty', 'aria-label': 'Quantity', value: v.Qty || '' });
+    const batch = h('input', { placeholder: 'Batch number', 'aria-label': 'Batch number' }), ids = h('textarea', { 'aria-label': 'Identifiers' }), cond = select(['GOOD', 'DAMAGED', 'FAULTY'], 'GOOD', undefined, { 'aria-label': 'Condition' });
+    const more = h('div', { style: 'display:grid;gap:6px' }), r = { item, qty, batch, ids, cond };
+    const draw = () => {
+      const t = tracking(item.value), a = mode.ids && (t === 'SERIAL' || t === 'SIM');
+      ids.placeholder = t === 'SIM' ? (mode.extra ? 'One SIM per line:\nICCID, mobile number, operator' : 'One SIM/ICCID per line') : (mode.extra ? 'One terminal per line:\nserial, IMEI, model, warranty' : 'One serial number per line');
+      qty.disabled = a; if (a) qty.value = ids.value.split(/\n/).filter(x => x.trim()).length || '';
+      more.replaceChildren(...[a && ids, mode.ids && t === 'BATCH' && batch, mode.condition && cond].filter(Boolean));
+    };
+    item.addEventListener('change', draw); ids.addEventListener('input', () => { qty.value = ids.value.split(/\n/).filter(x => x.trim()).length; });
+    r.el = h('div', { class: 'line' }, item, qty, more, h('button', { type: 'button', class: 'x', 'aria-label': 'Remove line', onclick: () => { rows.splice(rows.indexOf(r), 1); r.el.remove(); } }, '\u00d7'));
+    rows.push(r); box.append(r.el); draw();
+  };
+  (init && init.length ? init : [{}]).forEach(add);
+  return { el: h('div', {}, box, h('div', { style: 'padding-top:10px' }, btn('Add item', () => add(), 'sm'))), get: () => rows.filter(r => r.item.value).map(r => { const a = mode.ids && isAsset(r.item.value); return { ItemCode: r.item.value, Qty: a ? undefined : r.qty.value, Physical: r.qty.value, BatchNo: r.batch.value, Identifiers: a ? r.ids.value : '', Condition: r.cond.value }; }) };
+}
+
+function readFile(f) { return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok({ name: f.name, mime: f.type, data: r.result.split(',')[1] || '' }); r.onerror = () => no(new Error('The file could not be read.')); r.readAsDataURL(f); }); }
+function download(f) { const b = atob(f.data), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); const url = URL.createObjectURL(new Blob([u], { type: f.mime })), a = h('a', { href: url, download: f.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000); }
+
+/* fields: { k, label, type, options, val, req, hint, full, blank, mode } ; submit(values, op) */
+function form(fields, submitLabel, submit, extraButtons) {
+  const get = {}, err = h('div', { class: 'err full', role: 'alert', hidden: true }), op = newOp();
+  const els = fields.filter(Boolean).map((f, i) => {
+    if (f.node) return h('div', { class: 'full' }, f.node);
+    const id = 'f' + i + '_' + Math.random().toString(36).slice(2, 7); let el;
+    if (f.type === 'check') { el = h('input', { type: 'checkbox', id }); el.checked = !!f.val; get[f.k] = () => el.checked; return h('div', { class: 'f full' }, h('label', { class: 'ck', for: id }, el, h('span', {}, f.label, f.hint && h('small', { style: 'display:block' }, f.hint)))); }
+    if (f.type === 'merchant') { const m = merchantPick(f.val, f.valLabel, f.onPick); m.input.id = id; el = m.el; get[f.k] = m.get; }
+    else if (f.type === 'lines') { const l = lineEditor(f.mode, f.val); get[f.k] = l.get; return h('div', { class: 'f full' }, h('span', { class: 'lab' }, f.label), f.hint && h('small', {}, f.hint), l.el); }
+    else if (f.type === 'multi') { const set = String(f.val || '').split(',').filter(Boolean), cs = opts(f.options).map(o => { const c = h('input', { type: 'checkbox', value: o.v }); c.checked = set.includes(o.v); return [c, h('label', { class: 'ck' }, c, o.t)]; }); get[f.k] = () => cs.filter(c => c[0].checked).map(c => c[0].value).join(','); return h('div', { class: 'f full' }, h('span', { class: 'lab' }, f.label), f.hint && h('small', {}, f.hint), h('div', { class: 'perms' }, cs.map(c => c[1]))); }
+    else if (f.type === 'select') { el = select(f.options, f.val, f.blank === undefined ? 'Choose' : f.blank === false ? undefined : f.blank, { id }); get[f.k] = () => el.value; }
+    else if (f.type === 'textarea') { el = h('textarea', { id, value: f.val || '' }); get[f.k] = () => el.value; }
+    else if (f.type === 'file') { el = h('input', { id, type: 'file', accept: f.accept }); get[f.k] = () => el.files[0]; }
+    else { el = h('input', { id, type: f.type || 'text', value: f.val === undefined ? '' : f.val, readonly: f.ro, min: f.min, placeholder: f.ph, autocomplete: 'off', list: f.list && id + 'l' }); if (f.list) setTimeout(() => el.after(h('datalist', { id: id + 'l' }, f.list.map(x => h('option', { value: x })))), 0); get[f.k] = () => el.value; }
+    if (f.ref) f.ref(el);
+    return h('div', { class: 'f' + (f.full || f.type === 'textarea' ? ' full' : '') }, h('label', { for: id }, f.label, f.req ? '' : f.ro ? '' : h('span', { style: 'font-weight:400;color:var(--ink2)' }, ' (optional)')), el, f.hint && h('small', {}, f.hint));
+  });
+  const values = () => { const v = {}; Object.keys(get).forEach(k => { v[k] = get[k](); }); return v; };
+  const run = async (fn, b) => { err.hidden = true; b.disabled = true; try { await fn(values(), op); } catch (e) { err.textContent = e.message; err.hidden = false; err.scrollIntoView({ block: 'nearest' }); } finally { b.disabled = false; } };
+  const go = h('button', { class: 'btn pri', type: 'submit' }, submitLabel);
+  const f = h('form', { novalidate: true, onsubmit: e => { e.preventDefault(); if (!go.disabled) run(submit, go); } }, els, err, h('div', { class: 'acts full' }, (extraButtons || []).map(([l, fn, c]) => { const b = h('button', { type: 'button', class: 'btn ' + (c || '') }, l); b.addEventListener('click', () => run(fn, b)); return b; }), go));
+  return f;
+}
+function ask(title, label, button, fn, bad) { const m = modal(title); m.set(form([{ k: 'text', label, type: 'textarea', req: true }], button, async (v, op) => { await fn(v.text, op); m.close(); })); if (bad) m.body.querySelector('.pri').classList.replace('pri', 'bad'); }
+
+document.addEventListener('mouseover', e => showTip(e.target.closest && e.target.closest('[data-tip]')));
+document.addEventListener('focusin', e => showTip(e.target.closest('[data-tip]')));
+document.addEventListener('focusout', () => showTip(null));
+function showTip(t) { const tip = $('tip'); if (!t) { tip.hidden = true; return; } tip.textContent = t.dataset.tip; tip.hidden = false; const r = t.getBoundingClientRect(); tip.style.left = Math.max(6, Math.min(r.left + r.width / 2 - tip.offsetWidth / 2, innerWidth - tip.offsetWidth - 6)) + 'px'; tip.style.top = (r.top > tip.offsetHeight + 12 ? r.top - tip.offsetHeight - 6 : r.bottom + 6) + 'px'; }
+</script>

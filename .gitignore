@@ -1,0 +1,12 @@
+# Confidential documents: this repository is public
+*.docx
+*.pdf
+*.xlsx
+
+# Live Apps Script project ID and credentials
+.clasp.json
+.clasprc.json
+.env
+
+.vscode/
+node_modules/

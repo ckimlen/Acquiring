@@ -1,0 +1,49 @@
+/** Local preview: node tests/preview.js  ->  http://localhost:8099 . Uses the in-memory harness, never real data. */
+const http = require('http'), fs = require('fs'), path = require('path'), { create } = require('./harness');
+const s = create(), O = 'owner@abc.test', today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Phnom_Penh' }).format(new Date());
+s.call(O, 'system.install', { sample: true });
+[['ctl', 'Dara Controller', 'CONTROLLER', 'ALL'], ['ctl2', 'Second Controller', 'CONTROLLER', 'ALL'], ['app', 'Approver', 'APPROVER', 'ALL'], ['sup', 'Supervisor', 'SUPERVISOR', 'BRANCH', 'PP01'], ['mso', 'Merchant Officer', 'MSO', 'OWN']].forEach(([e, n, r, sc, b]) => s.call(O, 'user.save', { Email: e + '@abc.test', Name: n, Role: r, Scope: sc, Branches: b || '', _new: true }));
+const as = (u, a, p) => s.call(u + '@abc.test', a, p);
+as('sup', 'merchant.assign', { ids: ['DEMO-0001', 'DEMO-0002'], Officer: 'mso@abc.test' });
+const r = as('ctl', 'receipt.create', { LocationCode: 'WH-CENTRAL', Source: 'Sample supplier', DocReference: 'INV-001', DocDate: today, lines: [{ ItemCode: 'KHQR-STK', Qty: 420 }, { ItemCode: 'KHQR-STD', Qty: 160 }, { ItemCode: 'ACC-ADP', Qty: 14 }, { ItemCode: 'TRM-Q2P', Identifiers: Array.from({ length: 24 }, (_, i) => 'Q2P-' + (1001 + i)) }] });
+as('ctl2', 'receipt.verify', { DocID: r.id, approve: true });
+as('ctl', 'receipt.create', { LocationCode: 'WH-CENTRAL', Source: 'Sample supplier', DocReference: 'INV-002', DocDate: today, lines: [{ ItemCode: 'ACC-USB', Qty: 60 }] });
+as('sup', 'target.save', { Period: today.slice(0, 7), BranchCode: 'PP01', NewTarget: 5, ReplacementTarget: 3 });
+const q = n => as('mso', 'request.save', { MerchantID: 'DEMO-0001', Purpose: 'New merchant deployment', RequiredDate: today, submit: true, lines: [{ ItemCode: 'KHQR-STK', Qty: n }, { ItemCode: 'TRM-Q2P', Qty: 1 }] }).id;
+const a = q(60); q(10); const c = q(500); as('sup', 'request.review', { RequestID: a, decision: 'RECOMMEND' }); as('sup', 'request.review', { RequestID: c, decision: 'RECOMMEND' });
+as('app', 'request.approve', { RequestID: a, decision: 'APPROVE', lines: as('app', 'request.get', { id: a }).lines.map(l => ({ LineID: l.LineID, Qty: l.QtyRequested, LocationCode: 'WH-CENTRAL' })) });
+s.call(O, 'user.save', { Email: 'sro@abc.test', Name: 'Senior Officer', Role: 'SRO', Scope: 'OWN', Branches: 'PP01', _new: true });
+s.call(O, 'setting.save', { values: { WORKING_DAYS: '1,2,3,4,5,6,7' } });
+const csv = ['MerchantID,DBAName,Address,Status,BranchCode,AssignedOfficer,Province'];
+for (let i = 1; i <= 70; i++) csv.push(`M-${1000 + i},Sample merchant ${i},Street ${i},ACTIVE,PP01,${i % 7 < 4 ? 'mso' : 'sro'}@abc.test,Phnom Penh`);
+const im = s.call(O, 'import.upload', { type: 'MERCHANTS', name: 'm.csv', data: Buffer.from(csv.join('\n')).toString('base64') }).id; s.call(O, 'import.submit', { id: im }); as('app', 'import.decide', { id: im, approve: true });
+as('sup', 'schedule.generate', { from: today, to: today, officers: ['mso@abc.test', 'sro@abc.test'], Purpose: 'Routine visit' });
+[['mso', 16, 12], ['sro', 13, 13]].forEach(([u, d, v]) => { const x = s.rows('Visits').filter(r => r.Officer === u + '@abc.test').slice(0, d).map(r => r.VisitID); x.forEach(id => as(u, 'visit.complete', { VisitID: id, VisitDate: today, Outcome: 'Completed - no issue', Notes: 'ok' })); as('sup', 'visit.verify', { ids: x.slice(0, v), approve: true }); });
+const ago = n => new Date(Date.parse(today + 'T00:00:00Z') - n * 864e5).toISOString().slice(0, 10), cs = (c, t, sev, n) => as('mso', 'case.create', { MerchantID: 'M-1001', Category: c, SubType: t, Severity: sev, Channel: 'PHONE', Description: 'Sample report', ReportedDate: ago(n) }).id;
+cs('SMARTPOS', 'Printer or paper', 'HIGH', 6); cs('SMARTPOS', 'No network or SIM', 'MEDIUM', 1); cs('COMPLAINT', 'Settlement delay', 'MEDIUM', 2); cs('KHQR', 'Sticker damaged or faded', 'LOW', 0); as('mso', 'case.act', { id: cs('SMARTPOS', 'Printer or paper', 'LOW', 4), action: 'RESOLVE', Comment: 'Changed paper roll' });
+as('mso', 'competitor.create', { ObservedDate: ago(1), Competitor: 'Sample Competitor A', OfferType: 'MDR PROMOTION', Source: 'MERCHANT REPORTED', Offer: '0.5%', Details: 'Three months', MerchantID: 'M-1001' }); as('sro', 'competitor.create', { ObservedDate: ago(40), Competitor: 'Sample Competitor B', OfferType: 'TERMINAL OFFER', Source: 'OFFICER OBSERVED', Details: 'Free terminal', MerchantID: 'M-1004' });
+const tg = as('app', 'telegram.saveGroup', { GroupName: 'Sample operations group', Purpose: 'Daily operations' }).id; as('mso', 'telegram.create', { GroupID: tg, MessageDate: today, RecordType: 'SMARTPOS INCIDENT', Message: 'Terminal has no signal since this morning', MerchantID: 'M-1001' });
+as('mso', 'exceptionday.request', { FromDate: today, ToDate: today, Target: 18, Reason: 'Half-day training' });
+// Merchant reviews, payments and SmartPOS releases
+[['app2', 'Second Approver', 'APPROVER'], ['risk', 'Risk Officer', 'RISK'], ['pay', 'Payment Officer', 'PAYOPS'], ['pay2', 'Second Payment Officer', 'PAYOPS'], ['dev', 'SmartPOS Officer', 'APPSUPPORT']].forEach(([e, n, r]) => s.call(O, 'user.save', { Email: e + '@abc.test', Name: n, Role: r, Scope: 'ALL', _new: true }));
+const act = ['MerchantID,LastTransactionDate,AsOfDate'].concat(Array.from({ length: 70 }, (_, i) => `M-${1001 + i},${ago(i < 4 ? 210 + i : i < 11 ? 100 + i : i % 9)},${today}`)), ai = as('pay', 'import.upload', { type: 'ACTIVITY', name: 'a.csv', data: Buffer.from(act.join('\n')).toString('base64') }).id; as('pay', 'import.submit', { id: ai }); as('app', 'import.decide', { id: ai, approve: true });
+s.rows('Reviews').filter(r => r.Officer === 'mso@abc.test').slice(0, 3).forEach((r, i) => { const go = (u, d) => as(u, 'review.decide', { id: r.ReviewID, decision: d, Comment: 'Sample findings' }); go('mso', 'TERMINATE'); if (i) go('sup', i > 1 ? 'RETAIN' : 'TERMINATE'); });
+as('sup', 'review.create', { MerchantID: 'M-1020', Trigger: 'SUSPECTED FRAUD', Details: 'Sample: unusual number of refunds' });
+const rf = (n, sch, cur, amt, back, why) => as('mso', 'refund.create', { MerchantID: 'M-' + n, Scheme: sch, TransactionRef: 'TXN' + n + sch.slice(0, 2), TransactionDate: ago(4), Currency: cur, OriginalAmount: amt, RefundAmount: back, Reason: why }).id, ra = (u, id, action, x) => as(u, 'refund.act', { id, action, ...x });
+const r1 = rf(1001, 'VISA', 'USD', 120.5, 120.5, 'Duplicate charge'), r2 = rf(1002, 'KHQR', 'KHR', 80000, 40000, 'Wrong amount'), r3 = rf(1003, 'MASTERCARD', 'USD', 45, 45, 'Goods returned'); rf(1008, 'ALIPAY+', 'USD', 30, 10, 'Wrong amount');
+[[r1, 120.5], [r2, 80000], [r3, 45]].forEach(([i, n]) => ra('pay', i, 'VERIFY', { ConfirmedAmount: n, Source: 'Settlement report' })); [r1, r2].forEach(i => { ra('app', i, 'APPROVE'); ra('pay', i, 'START'); }); ra('pay', r1, 'COMPLETE', { ProcessedDate: today, ProcessReference: 'PS-1001' });
+const dp = (n, sch, type, amt, due) => as('pay', 'dispute.create', { MerchantID: 'M-' + n, Scheme: sch, TransactionRef: 'DTX' + n, TransactionDate: ago(30), Currency: 'USD', Amount: amt, DisputeType: type, SchemeCaseRef: 'CASE-' + n, ReceivedDate: ago(12), ResponseDue: ago(-due) }).id;
+dp(1009, 'VISA', 'CHARGEBACK', 210, 3); dp(1010, 'UPI', 'RETRIEVAL REQUEST', 64.2, -2); dp(1015, 'WECHAT PAY', 'DISPUTE', 18, 15); as('pay', 'dispute.act', { id: dp(1016, 'MASTERCARD', 'CHARGEBACK', 95, 9), action: 'RESOLVE', Outcome: 'PARTLY WON', RecoveredAmount: 60, LossAmount: 35, Fees: 5, Liability: 'MERCHANT', Comment: 'Sample' });
+const AH = s.sheets.Assets.rows[0]; for (let i = 0; i < 40; i++) { const o = { AssetID: 'AST-POS-' + (5001 + i), AssetType: 'SERIAL', ItemCode: 'TRM-Q2P', Identifier: 'POS-' + (5001 + i), Status: 'DEPLOYED', Condition: 'GOOD', MerchantID: 'M-' + (1001 + i) }; s.sheets.Assets.rows.push(AH.map(k => o[k] || '')); }
+const rel = (v, c, back) => { const id = as('dev', 'release.save', { AppName: 'ABC Pay', Version: v, VersionCode: c, ReleaseDate: today, Notes: 'Sample release notes for ' + v, PackageRef: 'pkg-' + v, Models: 'TRM-Q2P', RollbackVersion: back || '' }).id; return id; }, ract = (u, id, a) => as(u, 'release.act', { id, action: a, Comment: 'Sample' });
+const run = (id, x, bad) => { const b = as('dev', 'batch.create', { ReleaseID: id, PlannedDate: today, ...x }).id; as('dev', 'batch.start', { id: b, TmsReference: 'JOB-1' }); as('dev', 'batch.results', { id: b, results: as('dev', 'batch.get', { id: b }).lines.map((l, i) => l.Identifier + (i < bad ? ', FAILED, ' + (i % 2 ? 'Low battery' : 'No network') : ', SUCCESS')).join('\n') }); as('dev', 'batch.finish', { id: b }); };
+const live = (v, c, back) => { const id = rel(v, c, back); ract('dev', id, 'UAT_START'); ract('sup', id, 'UAT_PASS'); run(id, { BatchType: 'PILOT', merchants: ['M-1001', 'M-1002'] }, 0); ract('app', id, 'APPROVE'); return id; };
+run(live('2.3.0', 230), { BatchType: 'ROLLOUT', Size: 30 }, 0); run(live('2.4.0', 240, '2.3.0'), { BatchType: 'ROLLOUT', Size: 15 }, 3); ract('dev', rel('2.5.0', 250, '2.4.0'), 'UAT_START');
+s.call(O, 'setting.save', { values: { UAT_MODE: true } });
+const SRC = path.join(__dirname, '..', 'src'), read = f => fs.readFileSync(path.join(SRC, f + '.html'), 'utf8');
+const shim = `<script>window.google={script:{get run(){const c={};const r={withSuccessHandler(f){c.s=f;return r},withFailureHandler(f){c.f=f;return r},api(...a){fetch('/rpc',{method:'POST',body:JSON.stringify(a)}).then(x=>x.text()).then(c.s,c.f)}};return r}}}</script>`;
+http.createServer((req, res) => {
+  if (req.url === '/rpc') { let b = ''; req.on('data', d => { b += d; }).on('end', () => { s.state.email = O; res.end(s.ctx.api(...JSON.parse(b))); }); return; }
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end(read('Index').replace('<head>', () => '<head>' + shim).replace(/<\?!= include_\('(\w+)'\) \?>/g, (m, f) => read(f)));
+}).listen(process.env.PORT || 8099, '127.0.0.1', () => console.log('Preview ready'));
